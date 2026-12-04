@@ -1,0 +1,116 @@
+import sqlite3
+from datetime import datetime
+from flask import Flask, jsonify, render_template, request
+
+app = Flask(__name__)
+DB_NAME = "team.db"
+
+VALID_STATUSES = {"Available", "Busy", "In a Meeting", "Away", "Offline"}
+
+
+def init_db():
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'Available',
+                status_note TEXT,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/members", methods=["GET"])
+def get_members():
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.execute(
+            "SELECT * FROM members ORDER BY id ASC"
+        )
+        members = [dict(row) for row in cursor.fetchall()]
+    return jsonify(members)
+
+
+@app.route("/api/members", methods=["POST"])
+def add_member():
+    data = request.get_json() or {}
+    name = (data.get("name") or "").strip()
+    role = (data.get("role") or "").strip()
+    status = (data.get("status") or "Available").strip()
+    status_note = (data.get("status_note") or "").strip()
+
+    if not name or not role:
+        return jsonify({"error": "Name and role are required"}), 400
+    if status not in VALID_STATUSES:
+        status = "Available"
+
+    updated_at = datetime.now().strftime("%I:%M %p")
+
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO members (name, role, status, status_note, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (name, role, status, status_note, updated_at),
+        )
+        member_id = cursor.lastrowid
+
+    return jsonify({
+        "id": member_id,
+        "name": name,
+        "role": role,
+        "status": status,
+        "status_note": status_note,
+        "updated_at": updated_at,
+    }), 201
+
+
+@app.route("/api/members/<int:member_id>", methods=["PATCH"])
+def update_status(member_id):
+    data = request.get_json() or {}
+    status = (data.get("status") or "").strip()
+    status_note = data.get("status_note")
+
+    if status and status not in VALID_STATUSES:
+        return jsonify({"error": "Invalid status"}), 400
+
+    updated_at = datetime.now().strftime("%I:%M %p")
+
+    with sqlite3.connect(DB_NAME) as conn:
+        if status and status_note is not None:
+            conn.execute(
+                "UPDATE members SET status = ?, status_note = ?, updated_at = ? WHERE id = ?",
+                (status, status_note.strip(), updated_at, member_id),
+            )
+        elif status:
+            conn.execute(
+                "UPDATE members SET status = ?, updated_at = ? WHERE id = ?",
+                (status, updated_at, member_id),
+            )
+        elif status_note is not None:
+            conn.execute(
+                "UPDATE members SET status_note = ?, updated_at = ? WHERE id = ?",
+                (status_note.strip(), updated_at, member_id),
+            )
+
+    return jsonify({"id": member_id, "updated_at": updated_at})
+
+
+@app.route("/api/members/<int:member_id>", methods=["DELETE"])
+def delete_member(member_id):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute("DELETE FROM members WHERE id = ?", (member_id,))
+    return jsonify({"status": "deleted"})
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
